@@ -8,7 +8,6 @@ import androidx.core.content.ContextCompat;
 import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -25,7 +24,6 @@ import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final int REQ_PROJ = 101;
     private static final int REQ_PERM = 102;
 
     private EditText etRelayUrl, etName, etPass;
@@ -55,6 +53,9 @@ public class MainActivity extends AppCompatActivity {
         Button btnSave      = findViewById(R.id.btnSave);
         Button btnStart     = findViewById(R.id.btnStart);
         Button btnStop      = findViewById(R.id.btnStop);
+
+        // Меняем текст кнопки, так как теперь она просто запускает сервис
+        btnStart.setText("Выйти в сеть (Сервис Онлайн)");
 
         loadSettings();
         requestRuntimePermissions();
@@ -86,7 +87,20 @@ public class MainActivity extends AppCompatActivity {
         btnNotifPerm.setOnClickListener(v -> requestRuntimePermissions());
 
         btnSave.setOnClickListener(v -> { saveSettings(); toast("Настройки сохранены"); });
-        btnStart.setOnClickListener(v -> requestProjection());
+
+        // Теперь кнопка старта не запрашивает проекцию, а просто запускает сервис
+        btnStart.setOnClickListener(v -> {
+            saveSettings();
+            if (!prefs.isConfigured()) {
+                toast("Сначала заполните настройки");
+                return;
+            }
+            Intent svc = new Intent(this, ScreenStreamService.class)
+                    .setAction(ScreenStreamService.ACTION_START);
+            ContextCompat.startForegroundService(this, svc);
+            toast("Сервис запущен. Ожидание подключений...");
+        });
+
         btnStop.setOnClickListener(v -> {
             startService(new Intent(this, ScreenStreamService.class)
                     .setAction(ScreenStreamService.ACTION_STOP));
@@ -159,31 +173,6 @@ public class MainActivity extends AppCompatActivity {
         prefs.setDevicePassword(pass);
         prefs.setAutostart(cbAutostart.isChecked());
         prefs.setAutoApprove(cbAutoApprove.isChecked());
-    }
-
-    private void requestProjection() {
-        saveSettings();
-        if (!prefs.isConfigured()) return;
-        MediaProjectionManager mpm =
-                (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJ);
-    }
-
-    @Override
-    protected void onActivityResult(int rc, int resultCode, Intent data) {
-        super.onActivityResult(rc, resultCode, data);
-        if (rc == REQ_PROJ) {
-            if (resultCode == RESULT_OK && data != null) {
-                Intent svc = new Intent(this, ScreenStreamService.class)
-                        .setAction(ScreenStreamService.ACTION_START)
-                        .putExtra(ScreenStreamService.EXTRA_RESULT_CODE, resultCode)
-                        .putExtra(ScreenStreamService.EXTRA_RESULT_DATA, data);
-                ContextCompat.startForegroundService(this, svc);
-                toast("Трансляция запускается…");
-            } else {
-                toast("Разрешение не получено");
-            }
-        }
     }
 
     @Override public void onRequestPermissionsResult(int rc, @NonNull String[] p, @NonNull int[] g) {

@@ -1,11 +1,15 @@
 (function () {
   'use strict';
 
-  // ICE-серверы. Для NAT добавьте TURN.
+  // ICE-серверы. Для работы внутри локальной сети достаточно STUN.
+  // Для работы через NAT добавьте TURN (например, { urls: 'turn:...', username: '...', credential: '...' }).
   const ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' }
   ];
 
+  // ============================================================
+  // DOM-элементы
+  // ============================================================
   const serverScreen   = document.getElementById('server-screen');
   const deviceScreen   = document.getElementById('device-screen');
   const wrap           = document.getElementById('wrap');
@@ -26,6 +30,9 @@
   const btnServerLogout = document.getElementById('btn-server-logout');
   const btnDisconnect  = document.getElementById('btn-disconnect');
 
+  // ============================================================
+  // Состояние
+  // ============================================================
   let ws = null;
   let browserName = '';
   let currentSession = null;
@@ -33,9 +40,13 @@
   let pc = null;
   let dc = null;
 
-  // Базовый URL для HTTP-запросов к сигнальному серверу (откуда загружена страница)
+  // Флаг для блокировки повторных нажатий при подключении
+  let isConnecting = false;
+
+  // Базовый URL для HTTP-запросов (загрузка/скачивание файлов)
   const baseUrl = window.location.origin;
 
+  // Утилиты
   const log         = (s) => { if (logEl) logEl.textContent = s; };
   const setStatus   = (s) => { if (statusEl) statusEl.textContent = s; };
   const serverErr   = (s) => { if (serverError) serverError.textContent = s || ''; };
@@ -48,7 +59,7 @@
   }
 
   // ============================================================
-  // Подключение к серверу
+  // Подключение к сигнальному серверу
   // ============================================================
   function defaultWsUrl() {
     const host = window.location.hostname || 'localhost';
@@ -89,6 +100,7 @@
     ws.onclose = () => {
       if (deviceScreen.classList.contains('active') || wrap.classList.contains('active')) {
         deviceErr('Соединение с сервером потеряно');
+        resetToDeviceList();
       }
     };
 
@@ -129,19 +141,23 @@
 
       case 'connect_ok':
         currentSession = msg.session;
+        isConnecting = false;
         deviceSts('');
+        deviceErr('');
         beginWebRTC();
         break;
 
       case 'connect_err':
+        isConnecting = false;
         deviceErr(translateConnectError(msg.reason));
         deviceSts('');
+        resetToDeviceList();
         break;
 
       case 'answer':
         if (pc && msg.session === currentSession && msg.sdp) {
           pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp })
-            .catch(e => setStatus('setRemoteDescription: ' + e.message));
+            .catch(e => setStatus('Ошибка WebRTC (answer): ' + e.message));
         }
         break;
 
@@ -156,11 +172,13 @@
         break;
 
       case 'disconnected':
+        // Сервер сообщает, что сессия закрыта (например, Android отключился)
         endSession('Устройство отключено: ' + (msg.reason || ''));
         break;
 
       case 'error':
         deviceErr('Сервер: ' + (msg.reason || 'error'));
+        isConnecting = false;
         break;
     }
   }
@@ -184,6 +202,7 @@
   // ============================================================
   function renderDevices(devices) {
     deviceListEl.innerHTML = '';
+
     if (!devices.length) {
       const hint = document.createElement('div');
       hint.className = 'empty-hint';
@@ -198,6 +217,12 @@
       const item = document.createElement('div');
       item.className = 'device-item' + (d.online ? '' : ' offline');
 
+      // Если идет подключение, блокируем клики по другим устройствам
+      if (isConnecting) {
+        item.style.opacity = '0.5';
+        item.style.pointerEvents = 'none';
+      }
+
       const left = document.createElement('div');
       const name = document.createElement('div');
       name.className = 'name';
@@ -210,27 +235,41 @@
 
       const go = document.createElement('div');
       go.className = 'go';
-      go.textContent = d.online ? 'Подключиться →' : 'offline';
+      go.textContent = isConnecting ? 'Ожидание...' : (d.online ? 'Подключиться →' : 'offline');
 
       item.appendChild(left);
       item.appendChild(go);
 
-      if (d.online) item.addEventListener('click', () => requestConnect(d.name));
+      if (d.online && !isConnecting) {
+        item.addEventListener('click', () => requestConnect(d.name));
+      }
       deviceListEl.appendChild(item);
     }
   }
 
-  btnRefresh.addEventListener('click', () => { deviceErr(''); wsSend({ type: 'list' }); });
+  btnRefresh.addEventListener('click', () => {
+    if (isConnecting) return;
+    deviceErr('');
+    wsSend({ type: 'list' });
+  });
+
   btnServerLogout.addEventListener('click', () => { disconnectAll(); showScreen(serverScreen); });
 
   function requestConnect(deviceName) {
     deviceErr('');
     const pass = devicePassEl.value;
     if (!pass) { deviceErr('Введите пароль устройства'); devicePassEl.focus(); return; }
+
+    isConnecting = true;
     currentDevice = deviceName;
     deviceSts('Подключение к ' + deviceName + '…');
+
+    // Перерисовываем список, чтобы заблокировать кнопки
+    wsSend({ type: 'list' });
+
     if (!wsSend({ type: 'connect', target: deviceName, pass })) {
       deviceErr('Нет соединения с сервером');
+      isConnecting = false;
     }
   }
 
@@ -241,7 +280,7 @@
     try {
       showScreen(wrap);
       wrap.focus();
-      setStatus('Создание соединения…');
+      setStatus('Подключение… Подтвердите захват экрана на Android (если требуется).');
       log('');
 
       pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
@@ -295,18 +334,13 @@
     }
   }
 
-  // ============================================================
-  // Обработка DataChannel (только команды и ссылки!)
-  // ============================================================
   function handleDataChannelMessage(ev) {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
 
     if (msg.t === 'download') {
-      // Android отправил файл на сервер и просит браузер его скачать
       log('Устройство предлагает файл: ' + msg.filename);
       const a = document.createElement('a');
-      // msg.url имеет вид /api/download?name=...
       a.href = baseUrl + msg.url;
       a.download = msg.filename;
       document.body.appendChild(a);
@@ -316,26 +350,37 @@
   }
 
   // ============================================================
-  // Завершение сессии
+  // Завершение сессии и очистка
   // ============================================================
   btnDisconnect.addEventListener('click', () => endSession('Отключено пользователем'));
 
   function endSession(reason) {
-    if (currentSession) wsSend({ type: 'disconnect', session: currentSession });
+    if (currentSession) {
+      wsSend({ type: 'disconnect', session: currentSession });
+    }
+
     if (dc) { try { dc.close(); } catch {} dc = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
+
     video.srcObject = null;
     currentSession = null;
     currentDevice = null;
+    isConnecting = false;
     log('');
-    setStatus(reason || 'Отключено');
 
     if (ws && ws.readyState === WebSocket.OPEN) {
-      showScreen(deviceScreen);
-      deviceSts('Отключено');
-      wsSend({ type: 'list' });
+      resetToDeviceList();
+      deviceSts(reason || 'Отключено');
     } else {
       showScreen(serverScreen);
+    }
+  }
+
+  function resetToDeviceList() {
+    showScreen(deviceScreen);
+    isConnecting = false;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      wsSend({ type: 'list' });
     }
   }
 
@@ -347,14 +392,16 @@
     video.srcObject = null;
     currentSession = null;
     currentDevice = null;
+    isConnecting = false;
     deviceListEl.innerHTML = '';
     deviceSts('');
     deviceErr('');
   }
 
+  // При закрытии вкладки сервер увидит onClose и принудительно закроет все сессии
   window.addEventListener('beforeunload', () => {
-    if (currentSession) wsSend({ type: 'disconnect', session: currentSession });
     if (ws) { try { ws.close(); } catch {} }
+    if (pc) { try { pc.close(); } catch {} }
   });
 
   // ============================================================
@@ -496,7 +543,7 @@
     for (const file of files) {
       setStatus(`Загрузка: ${file.name}...`);
       try {
-        // Загружаем файл на сервер
+        // 1. Загружаем файл на сервер по HTTP
         const res = await fetch(`${baseUrl}/api/upload?name=${encodeURIComponent(file.name)}`, {
           method: 'POST',
           body: file
@@ -504,7 +551,7 @@
 
         if (res.ok) {
           log(`Файл загружен на сервер: ${file.name}`);
-          // Уведомляем Android через DataChannel, что файл готов к скачиванию
+          // 2. Отправляем команду Android-устройству скачать его
           sendControl({
             t: 'upload_ready',
             name: file.name,

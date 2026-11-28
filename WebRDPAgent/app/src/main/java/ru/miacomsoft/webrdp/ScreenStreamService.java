@@ -42,15 +42,18 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class ScreenStreamService extends Service implements SignalingClient.Listener {
 
     private static final String TAG = "ScreenStreamService";
 
-    public static final String ACTION_START      = "ru.miacomsoft.webrdp.START";
-    public static final String ACTION_STOP       = "ru.miacomsoft.webrdp.STOP";
-    public static final String ACTION_CONN_ACK   = AgentNotifier.ACTION_CONN_ACK;
-    public static final String ACTION_SHARE_FILE = "ru.miacomsoft.webrdp.SHARE_FILE";
+    public static final String ACTION_START             = "ru.miacomsoft.webrdp.START";
+    public static final String ACTION_STOP              = "ru.miacomsoft.webrdp.STOP";
+    public static final String ACTION_CONN_ACK          = AgentNotifier.ACTION_CONN_ACK;
+    public static final String ACTION_SHARE_FILE        = "ru.miacomsoft.webrdp.SHARE_FILE";
+    public static final String ACTION_PROJECTION_DENIED = "ru.miacomsoft.webrdp.PROJECTION_DENIED";
 
     public static final String EXTRA_RESULT_CODE = "rc";
     public static final String EXTRA_RESULT_DATA = "rd";
@@ -58,22 +61,27 @@ public class ScreenStreamService extends Service implements SignalingClient.List
     private AgentPreferences prefs;
     private SignalingClient signaling;
 
-    private MediaProjection mediaProjection;
-    private PeerConnectionFactory pcFactory;
-    private EglBase eglBase;
-    private VideoCapturer capturer;
-    private SurfaceTextureHelper surfaceHelper;
-    private VideoSource videoSource;
-    private VideoTrack videoTrack;
-    private AudioSource audioSource;
-    private AudioTrack audioTrack;
+    private volatile MediaProjection mediaProjection;
+    private volatile PeerConnectionFactory pcFactory;
+    private volatile EglBase eglBase;
+    private volatile VideoCapturer capturer;
+    private volatile SurfaceTextureHelper surfaceHelper;
+    private volatile VideoSource videoSource;
+    private volatile VideoTrack videoTrack;
+    private volatile AudioSource audioSource;
+    private volatile AudioTrack audioTrack;
 
     private final Map<String, ClientSession> clients = new ConcurrentHashMap<>();
     private final Map<String, String> pendingRequests = new ConcurrentHashMap<>();
 
+    private final Map<String, String> pendingOffers = new ConcurrentHashMap<>();
+    private volatile boolean isRequestingProjection = false;
+
     private volatile boolean started = false;
     private volatile boolean registered = false;
     private volatile boolean shuttingDown = false;
+
+    private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
 
     public static final class ClientSession {
         public final String sessionId;
@@ -91,11 +99,21 @@ public class ScreenStreamService extends Service implements SignalingClient.List
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        Log.i(TAG, "onStartCommand action=" + action);
 
         if (ACTION_STOP.equals(action)) {
             teardown("user_stop");
             stopSelf();
             return START_NOT_STICKY;
+        }
+
+        if (ACTION_PROJECTION_DENIED.equals(action)) {
+            isRequestingProjection = false;
+            for (String sid : pendingOffers.keySet()) {
+                if (signaling != null) signaling.send(AgentProtocol.sessionClosed(sid, "user_denied_projection"));
+            }
+            pendingOffers.clear();
+            return START_STICKY;
         }
 
         if (ACTION_CONN_ACK.equals(action)) {
@@ -134,7 +152,10 @@ public class ScreenStreamService extends Service implements SignalingClient.List
     }
 
     private synchronized void maybeStartSignaling(Intent intent) {
+        Log.i(TAG, "maybeStartSignaling called");
         ensureWebRtcFactory();
+
+        boolean projectionStarted = false;
 
         if (intent != null && intent.hasExtra(EXTRA_RESULT_DATA)) {
             int rc = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
@@ -145,9 +166,20 @@ public class ScreenStreamService extends Service implements SignalingClient.List
                     disposeProjection();
                 }
                 startProjection(rc, rd);
+                projectionStarted = true;
+                isRequestingProjection = false;
             } catch (Exception e) {
                 Log.e(TAG, "startProjection failed", e);
             }
+        }
+
+        if (projectionStarted && !pendingOffers.isEmpty()) {
+            Log.i(TAG, "Processing " + pendingOffers.size() + " pending offers");
+            for (Map.Entry<String, String> entry : pendingOffers.entrySet()) {
+                Log.i(TAG, "Processing pending offer for session " + entry.getKey());
+                handleOffer(entry.getKey(), entry.getValue());
+            }
+            pendingOffers.clear();
         }
 
         if (!prefs.isConfigured()) {
@@ -178,8 +210,12 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         videoSource = pcFactory.createVideoSource(capturer.isScreencast());
         capturer.initialize(surfaceHelper, this, videoSource.getCapturerObserver());
         capturer.startCapture(1280, 720, 30);
+
         videoTrack = pcFactory.createVideoTrack("screen0", videoSource);
-        Log.i(TAG, "Projection started");
+        audioSource = pcFactory.createAudioSource(new MediaConstraints());
+        audioTrack = pcFactory.createAudioTrack("audio0", audioSource);
+
+        Log.i(TAG, "Projection and audio started");
     }
 
     private synchronized void ensureWebRtcFactory() {
@@ -200,9 +236,6 @@ public class ScreenStreamService extends Service implements SignalingClient.List
                 .setVideoEncoderFactory(new DefaultVideoEncoderFactory(eglBase.getEglBaseContext(), true, true))
                 .setVideoDecoderFactory(new DefaultVideoDecoderFactory(eglBase.getEglBaseContext()))
                 .createPeerConnectionFactory();
-
-        audioSource = pcFactory.createAudioSource(new MediaConstraints());
-        audioTrack  = pcFactory.createAudioTrack("audio0", audioSource);
     }
 
     @Override
@@ -210,6 +243,7 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         if (shuttingDown) return;
         registered = true;
         AgentNotifier.startForeground(this, getString(R.string.notif_text_registered));
+        Log.i(TAG, "onRegistered: Device is online");
     }
 
     @Override
@@ -217,6 +251,7 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         registered = false;
         started = false;
         AgentNotifier.startForeground(this, getString(R.string.notif_text_register_err, reason));
+        Log.e(TAG, "onRegisterRejected: " + reason);
     }
 
     @Override
@@ -224,11 +259,13 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         if (shuttingDown) return;
         registered = false;
         AgentNotifier.startForeground(this, getString(R.string.notif_text_offline));
+        Log.w(TAG, "onConnectionLost: " + reason);
     }
 
     @Override
     public void onControlMessage(JSONObject msg) {
         String t = AgentProtocol.type(msg);
+        Log.d(TAG, "onControlMessage type=" + t);
 
         if (AgentProtocol.T_CONN_REQUEST.equals(t)) {
             handleConnRequest(AgentProtocol.optString(msg, "session", ""), AgentProtocol.optString(msg, "from", ""));
@@ -246,11 +283,14 @@ public class ScreenStreamService extends Service implements SignalingClient.List
     }
 
     private void handleConnRequest(String session, String from) {
-        if (session.isEmpty()) return;
+        Log.i(TAG, "handleConnRequest from=" + from + " session=" + session);
+        if (session == null || session.isEmpty()) return;
         pendingRequests.put(session, from);
         if (prefs.isAutoApprove()) {
+            Log.i(TAG, "AutoApprove is ON, sending conn_ack");
             handleConnAck(session, true);
         } else {
+            Log.i(TAG, "AutoApprove is OFF, showing notification");
             AgentNotifier.showConnRequest(this, session, from);
         }
     }
@@ -259,16 +299,31 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         if (session == null) return;
         pendingRequests.remove(session);
         AgentNotifier.cancelConnRequest(this, session);
-        if (signaling != null) signaling.send(AgentProtocol.connAck(session, allow));
+        if (signaling != null) {
+            boolean sent = signaling.send(AgentProtocol.connAck(session, allow));
+            Log.i(TAG, "Sent conn_ack=" + sent + " allow=" + allow + " session=" + session);
+        } else {
+            Log.e(TAG, "signaling is null, cannot send conn_ack!");
+        }
     }
 
-    // ИСПРАВЛЕНИЕ: Асинхронная обработка offer, чтобы не блокировать WebSocket-поток
     private void handleOffer(String session, String sdp) {
-        if (session.isEmpty() || sdp.isEmpty()) return;
+        Log.i(TAG, "handleOffer session=" + session);
+        if (session == null || session.isEmpty() || sdp == null || sdp.isEmpty()) return;
+
         if (videoTrack == null) {
-            Log.w(TAG, "offer received but projection not started");
+            Log.i(TAG, "VideoTrack is null. Adding to pendingOffers. Requesting projection...");
+            pendingOffers.put(session, sdp);
+            if (!isRequestingProjection) {
+                isRequestingProjection = true;
+                Intent intent = new Intent(this, AutoStartActivity.class);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                try { startActivity(intent); } catch (Exception e) { Log.e(TAG, "AutoStartActivity failed", e); }
+            }
             return;
         }
+
+        Log.i(TAG, "VideoTrack exists. Creating PeerConnection for session " + session);
         try {
             closeClient(session);
             ClientSession cs = new ClientSession(session);
@@ -291,6 +346,7 @@ public class ScreenStreamService extends Service implements SignalingClient.List
                                 @Override
                                 public void onSetSuccess() {
                                     if (signaling != null) {
+                                        Log.i(TAG, "Sending answer for session " + session);
                                         signaling.send(AgentProtocol.answer(session, sdpAns.description));
                                     }
                                 }
@@ -343,6 +399,7 @@ public class ScreenStreamService extends Service implements SignalingClient.List
             @Override public void onSignalingChange(PeerConnection.SignalingState s) {}
             @Override public void onIceConnectionChange(PeerConnection.IceConnectionState s) {
                 if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
+                    Log.w(TAG, "WebRTC ICE state: " + s + " for session " + sessionId);
                     closeClient(sessionId);
                 }
             }
@@ -446,11 +503,28 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         }).start();
     }
 
-    private void closeClient(String sessionId) {
+    private synchronized void closeClient(String sessionId) {
+        Log.i(TAG, "closeClient session=" + sessionId);
+        pendingOffers.remove(sessionId);
         ClientSession cs = clients.remove(sessionId);
-        if (cs == null) return;
+        if (cs == null) {
+            Log.i(TAG, "closeClient: session not found in clients map");
+            return;
+        }
         try { if (cs.dataChannel != null) cs.dataChannel.close(); } catch (Exception ignored) {}
         try { if (cs.pc != null) cs.pc.close(); } catch (Exception ignored) {}
+
+        Log.i(TAG, "Client closed: " + sessionId + ". Remaining active clients: " + clients.size());
+
+        if (clients.isEmpty() && pendingOffers.isEmpty() && videoTrack != null) {
+            Log.i(TAG, "All clients disconnected. Stopping projection to save resources.");
+            bgExecutor.execute(() -> {
+                synchronized (ScreenStreamService.this) {
+                    disposeProjection();
+                }
+                AgentNotifier.startForeground(ScreenStreamService.this, getString(R.string.notif_text_registered));
+            });
+        }
     }
 
     private synchronized void teardown(String reason) {
@@ -460,10 +534,17 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         started = false;
         registered = false;
         pendingRequests.clear();
+        pendingOffers.clear();
+        isRequestingProjection = false;
 
         if (signaling != null) { signaling.stop(); signaling = null; }
         for (String id : new ArrayList<>(clients.keySet())) closeClient(id);
-        disposeProjection();
+
+        bgExecutor.execute(() -> {
+            synchronized (ScreenStreamService.this) {
+                disposeProjection();
+            }
+        });
 
         if (pcFactory != null) { pcFactory.dispose(); pcFactory = null; }
         if (eglBase != null) { eglBase.release(); eglBase = null; }
@@ -472,14 +553,17 @@ public class ScreenStreamService extends Service implements SignalingClient.List
         try { stopForeground(true); } catch (Exception ignored) {}
     }
 
-    private void disposeProjection() {
+    private synchronized void disposeProjection() {
+        Log.i(TAG, "Disposing projection and audio");
         try { if (capturer != null) capturer.stopCapture(); } catch (Exception ignored) {}
         try { if (capturer != null) capturer.dispose(); } catch (Exception ignored) {}
         capturer = null;
         if (videoTrack != null) { videoTrack.dispose(); videoTrack = null; }
         if (videoSource != null) { videoSource.dispose(); videoSource = null; }
+
         if (audioTrack != null) { audioTrack.dispose(); audioTrack = null; }
         if (audioSource != null) { audioSource.dispose(); audioSource = null; }
+
         if (mediaProjection != null) { mediaProjection.stop(); mediaProjection = null; }
         if (surfaceHelper != null) { surfaceHelper.dispose(); surfaceHelper = null; }
     }

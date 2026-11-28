@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
-import android.provider.Settings;
 import android.util.Log;
 
 import androidx.core.content.ContextCompat;
@@ -25,22 +24,14 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
 
-        // 1) Сразу поднимаем сервис — веб-часть (WS) работает сразу.
+        // Просто поднимаем сервис. Экран НЕ запрашиваем,
+        // проекция запросится автоматически при подключении первого клиента.
         Intent svc = new Intent(context, ScreenStreamService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ContextCompat.startForegroundService(context, svc);
         } else {
             context.startService(svc);
         }
-
-        // 2) Запрос MediaProjection через прозрачную Activity — нужен Overlay.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
-            Log.w(TAG, "AutoStartActivity blocked: no overlay permission");
-            return;
-        }
-        Intent autoStart = new Intent(context, AutoStartActivity.class);
-        autoStart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        try { context.startActivity(autoStart); }
-        catch (Exception e) { Log.e(TAG, "AutoStartActivity failed", e); }
+        Log.i(TAG, "Service started from boot (lazy projection mode)");
     }
 }

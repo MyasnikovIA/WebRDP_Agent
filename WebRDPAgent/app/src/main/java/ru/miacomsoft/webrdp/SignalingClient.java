@@ -11,9 +11,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * WebSocket-клиент к сигнальному серверу с автоматическим переподключением.
- */
 public final class SignalingClient {
 
     private static final String TAG = "SignalingClient";
@@ -131,7 +128,6 @@ public final class SignalingClient {
             public void onOpen(ServerHandshake handshake) {
                 Log.i(TAG, "WS open " + url);
                 try {
-                    // Хешируем пароль перед отправкой на сервер
                     String passHash = AgentProtocol.hashPass(devicePassword);
                     this.send(AgentProtocol.registerAndroid(deviceName, passHash));
                 } catch (Exception e) {
@@ -141,6 +137,7 @@ public final class SignalingClient {
 
             @Override
             public void onMessage(String message) {
+                Log.d(TAG, "WS onMessage: " + message);
                 JSONObject msg = AgentProtocol.parse(message);
                 if (msg == null) return;
                 String type = AgentProtocol.type(msg);
@@ -161,7 +158,12 @@ public final class SignalingClient {
                     if (cl != null) cl.countDown();
                     if (listener != null) listener.onRegisterRejected(reason);
                 } else {
-                    if (listener != null) listener.onControlMessage(msg);
+                    try {
+                        if (listener != null) listener.onControlMessage(msg);
+                    } catch (Exception e) {
+                        // Защита: если обработчик упадет, WebSocket-поток продолжит жить
+                        Log.e(TAG, "onControlMessage crashed", e);
+                    }
                 }
             }
 
@@ -183,6 +185,10 @@ public final class SignalingClient {
                 if (cl != null) cl.countDown();
             }
         };
+
+        // ВАЖНО: Включаем автоматический Ping/Pong каждые 15 секунд.
+        // Если сеть пропадет, Android поймет это за 15 секунд, а не будет висеть часами.
+        client.setConnectionLostTimeout(15);
 
         boolean opened = false;
         try {

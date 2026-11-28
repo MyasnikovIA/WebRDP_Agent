@@ -13,9 +13,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * Единый WebSocket-сервер для Android-агентов и браузеров.
- */
 public final class SignalingWsServer extends WebSocketServer {
 
     private final DeviceRegistry registry;
@@ -38,6 +35,9 @@ public final class SignalingWsServer extends WebSocketServer {
         this.registry = registry;
         this.connectAckTimeoutMs = connectAckTimeoutMs;
         this.sessionIdleTimeoutMs = sessionIdleTimeoutMs;
+
+        // ВАЖНО: Включаем Ping/Pong проверку. Если Android пропадет из сети, сервер поймет это через 15 секунд.
+        this.setConnectionLostTimeout(15);
     }
 
     @Override public void onStart() {
@@ -83,16 +83,12 @@ public final class SignalingWsServer extends WebSocketServer {
 
         if ("register_android".equals(type)) {
             String name = msg.optString("name", "").trim();
-            // Android-клиент уже присылает готовый SHA-256 хеш (Base64).
-            // НЕ хешируем его здесь повторно!
             String passHash = msg.optString("pass", "");
-
             if (name.isEmpty() || passHash.isEmpty()) {
                 conn.send(JsonUtil.registerErr("empty_name_or_pass"));
                 safeClose(conn);
                 return;
             }
-
             AndroidConn prev = registry.registerAndroid(name, passHash, conn);
             AndroidConn fresh = registry.findAndroid(name);
             if (fresh == null || fresh.ws() != conn) {
@@ -166,6 +162,7 @@ public final class SignalingWsServer extends WebSocketServer {
         BrowserConn b = s.browser();
         if (allow) {
             b.setCurrentSession(s);
+            b.endConnect();
             b.send(JsonUtil.connectOk(sid));
             RdpServer.log("Сессия " + sid + " ACTIVE (approved by " + android.name() + ")");
         } else {
@@ -224,8 +221,6 @@ public final class SignalingWsServer extends WebSocketServer {
                 browser.endConnect();
                 return;
             }
-            // AuthUtil.verify хеширует presentedPass и сравнивает с android.passHash().
-            // Так как android.passHash() уже хеш (получен от Android), всё сработает.
             if (!AuthUtil.verify(presentedPass, android.passHash())) {
                 browser.send(JsonUtil.connectErr("wrong_password"));
                 browser.endConnect();
@@ -265,6 +260,7 @@ public final class SignalingWsServer extends WebSocketServer {
         String sid = msg.optString("session", "");
         Session s = registry.findSession(sid);
         if (s == null) {
+            browser.endConnect();
             browser.send(JsonUtil.error("session_not_found"));
             return;
         }

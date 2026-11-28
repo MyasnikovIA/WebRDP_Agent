@@ -22,13 +22,16 @@ public class AutoStartActivity extends Activity {
     @Override protected void onActivityResult(int rc, int resultCode, Intent data) {
         super.onActivityResult(rc, resultCode, data);
         if (rc == REQ_PROJ) {
+            Intent svc = new Intent(this, ScreenStreamService.class);
             if (resultCode == RESULT_OK && data != null) {
-                Intent svc = new Intent(this, ScreenStreamService.class)
-                        .setAction(ScreenStreamService.ACTION_START)
+                svc.setAction(ScreenStreamService.ACTION_START)
                         .putExtra(ScreenStreamService.EXTRA_RESULT_CODE, resultCode)
                         .putExtra(ScreenStreamService.EXTRA_RESULT_DATA, data);
-                ContextCompat.startForegroundService(this, svc);
+            } else {
+                // Пользователь отклонил запрос экрана
+                svc.setAction(ScreenStreamService.ACTION_PROJECTION_DENIED);
             }
+            ContextCompat.startForegroundService(this, svc);
             finish();
         }
     }

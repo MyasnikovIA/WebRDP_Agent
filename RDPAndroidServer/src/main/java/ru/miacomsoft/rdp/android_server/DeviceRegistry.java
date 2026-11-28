@@ -9,11 +9,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * Thread-safe реестр Android-агентов, браузеров и активных сессий.
- *
- * Все сетевые вызовы (send/close) — вне synchronized-блоков.
- */
 public final class DeviceRegistry {
 
     private final Map<String, AndroidConn> androids = new ConcurrentHashMap<>();
@@ -21,14 +16,6 @@ public final class DeviceRegistry {
     private final Map<String, Session> sessions   = new ConcurrentHashMap<>();
     private final AtomicLong sessionCounter = new AtomicLong(0);
 
-    // ------------------------------------------------------------------
-    // Android
-    // ------------------------------------------------------------------
-
-    /**
-     * Регистрирует Android. Если под тем же именем уже есть — старый
-     * выкидывается вместе со всеми его сессиями, возвращается вызывающему.
-     */
     public AndroidConn registerAndroid(String name, String passHash, org.java_websocket.WebSocket ws) {
         AndroidConn fresh = new AndroidConn(name, passHash, ws);
         AndroidConn prev = androids.put(name, fresh);
@@ -64,10 +51,6 @@ public final class DeviceRegistry {
         try { a.ws().close(); } catch (Exception ignored) {}
     }
 
-    // ------------------------------------------------------------------
-    // Browser
-    // ------------------------------------------------------------------
-
     public BrowserConn registerBrowser(String id, org.java_websocket.WebSocket ws) {
         BrowserConn fresh = new BrowserConn(id, ws);
         browsers.put(id, fresh);
@@ -83,16 +66,16 @@ public final class DeviceRegistry {
         boolean removed = browsers.remove(b.id(), b);
         if (!removed) return false;
 
-        Session current = b.clearCurrentSession();
-        if (current != null) closeSessionInternal(current, reason);
+        // Закрываем ВСЕ сессии этого браузера (включая PENDING_CONFIRM)
+        for (Session s : allSessions()) {
+            if (s.browser() == b) {
+                closeSessionInternal(s, reason);
+            }
+        }
         try { b.ws().close(); } catch (Exception ignored) {}
         RdpServer.log("Браузер отключён: " + b.id() + " (" + reason + ")");
         return true;
     }
-
-    // ------------------------------------------------------------------
-    // Session
-    // ------------------------------------------------------------------
 
     public Session createSession(AndroidConn android, BrowserConn browser) {
         String id = "S" + sessionCounter.incrementAndGet() + "-" + System.currentTimeMillis();
@@ -111,10 +94,6 @@ public final class DeviceRegistry {
         return new ArrayList<>(sessions.values());
     }
 
-    /**
-     * Идемпотентное закрытие сессии: переводит в CLOSED ровно один поток,
-     * уведомляет Android (всегда) и браузер (только если сессия была ACTIVE).
-     */
     public void closeSession(Session s, String reason) {
         if (s == null) return;
         closeSessionInternal(s, reason);
@@ -128,16 +107,18 @@ public final class DeviceRegistry {
         s.android().clearPendingConnRequest(s.id());
 
         BrowserConn b = s.browser();
-        if (b != null && b.currentSession() == s) {
-            b.clearCurrentSession();
+        if (b != null) {
+            if (b.currentSession() == s) b.clearCurrentSession();
+            // ВАЖНО: Всегда сбрасываем флаг ожидания, чтобы браузер мог подключиться снова
+            b.endConnect();
         }
 
-        // Android всегда — он должен закрыть PeerConnection и освободить камеру/микрофон.
+        // Android всегда получает команду закрыть PC
         try {
             s.android().send(JsonUtil.sessionClosed(s.id(), reason));
         } catch (Exception ignored) {}
 
-        // Браузер — только если он «видел» ACTIVE (при PENDING уже получил connect_err).
+        // Браузер получает сообщение, только если он «видел» ACTIVE
         if (prev == Session.State.ACTIVE && b != null) {
             try {
                 b.send(JsonUtil.disconnected(reason));
@@ -147,10 +128,6 @@ public final class DeviceRegistry {
         sessions.remove(s.id(), s);
         RdpServer.log("Сессия закрыта: " + s.id() + " (" + reason + ")");
     }
-
-    // ------------------------------------------------------------------
-    // Снимок списка
-    // ------------------------------------------------------------------
 
     public JSONArray snapshotDevices() {
         JSONArray arr = new JSONArray();
@@ -170,7 +147,4 @@ public final class DeviceRegistry {
             b.send(msg);
         }
     }
-
-    public List<AndroidConn> allAndroids() { return new ArrayList<>(androids.values()); }
-    public List<BrowserConn> allBrowsers() { return new ArrayList<>(browsers.values()); }
 }

@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">WebRDP Agent</string>
+
+    <string name="notif_channel_status_name">Статус агента</string>
+    <string name="notif_channel_requests_name">Запросы на подключение</string>
+
+    <string name="notif_text_running">Сервис запущен</string>
+    <string name="notif_text_registered">Ожидание подключений браузеров</string>
+    <string name="notif_text_offline">Ожидание переподключения к серверу</string>
+    <string name="notif_text_register_err">Регистрация отклонена: %1$s</string>
+
+    <string name="confirm_title">Запрос на подключение</string>
+    <string name="confirm_message">Клиент «%1$s» хочет подключиться. Разрешить?</string>
+    <string name="confirm_allow">Разрешить</string>
+    <string name="confirm_deny">Отклонить</string>
+    <string name="accessibility_service_description">Удалённое управление: нажатия, свайпы, ввод текста и автоматическое подтверждение диалога захвата экрана.</string>
+</resources>

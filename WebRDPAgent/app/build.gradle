@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'ru.miacomsoft.webrdp'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "ru.miacomsoft.webrdp"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+    implementation 'androidx.browser:browser:1.8.0'
+    implementation 'androidx.documentfile:documentfile:1.0.1'
+
+    // WebRTC
+    implementation 'io.github.webrtc-sdk:android:125.6422.07'
+    // WebSocket-клиент (тот же, что на сервере)
+    implementation 'org.java-websocket:Java-WebSocket:1.5.6'
+    // JSON (Android SDK уже имеет org.json, но версия из проекта 2 использовалась для единообразия)
+    implementation 'org.json:json:20240303'
+
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
+}

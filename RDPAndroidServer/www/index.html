@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>WebRDP Client</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>
+        html, body { height: 100%; }
+        body { background:#1e1e1e; color:#fff; margin:0; font-family:sans-serif; overflow:hidden; }
+
+        .screen { display: none; width:100vw; height:100vh; }
+        .screen.active { display: flex; justify-content:center; align-items:center; }
+
+        /* ---------- Экран сервера / устройств ---------- */
+        .box {
+          background:#2d2d2d; padding:28px; border-radius:10px; box-shadow:0 4px 18px rgba(0,0,0,0.55);
+          width: 100%; max-width: 380px; display:flex; flex-direction:column; gap:12px;
+        }
+        .box h2 { margin:0 0 6px 0; text-align:center; font-size:19px; font-weight:600; }
+        .box input {
+          padding:10px; border-radius:5px; border:1px solid #555;
+          background:#3c3c3c; color:#fff; font-size:14px; outline:none;
+        }
+        .box input:focus { border-color:#4CAF50; }
+        .box button {
+          padding:11px; border-radius:5px; border:none; background:#4CAF50; color:#fff;
+          font-size:15px; cursor:pointer; font-weight:600;
+        }
+        .box button:hover { background:#45a049; }
+        .box button.secondary { background:#555; }
+        .box button.secondary:hover { background:#666; }
+        .box button.danger { background:#d32f2f; }
+        .box button.danger:hover { background:#b71c1c; }
+
+        .row { display:flex; gap:8px; }
+
+        .error { color:#ff5252; font-size:13px; text-align:center; min-height:16px; }
+        .status { color:#8f8; font-size:13px; text-align:center; min-height:16px; }
+
+        /* ---------- Список устройств ---------- */
+        #device-list { display:flex; flex-direction:column; gap:8px; max-height: 45vh; overflow-y:auto; }
+        .device-item {
+          display:flex; align-items:center; justify-content:space-between;
+          padding:10px 12px; border-radius:6px; background:#3a3a3a; cursor:pointer;
+          border:1px solid transparent; transition: background .12s, border-color .12s;
+        }
+        .device-item:hover { background:#444; border-color:#4CAF50; }
+        .device-item.offline { opacity:.45; cursor:not-allowed; }
+        .device-item .name { font-weight:600; }
+        .device-item .info { font-size:11px; color:#9a9a9a; }
+        .device-item .go { font-size:12px; color:#8f8; }
+
+        .empty-hint { text-align:center; color:#888; font-size:13px; padding:16px 0; }
+
+        /* ---------- Экран видео ---------- */
+        #wrap { position:relative; width:100vw; height:100vh; overflow:hidden; outline:none; }
+        #wrap video { width:100%; height:100%; object-fit:contain; cursor:crosshair; }
+
+        #status {
+          position:absolute; top:8px; left:8px; background:rgba(0,0,0,.6);
+          padding:6px 10px; border-radius:6px; font-size:13px; pointer-events:none; z-index:10;
+        }
+        .overlay-btn {
+          position:absolute; top:8px; right:8px; z-index:20;
+          padding:8px 14px; border:none; border-radius:6px; cursor:pointer;
+          font-weight:bold; font-size:13px;
+        }
+        #log {
+          position:absolute; bottom:8px; left:8px; right:8px; font-size:11px;
+          color:#8f8; white-space:pre-wrap; pointer-events:none; z-index:10;
+        }
+
+        /* ---------- Drop-zone ---------- */
+        #drop-zone {
+          display:none; position:absolute; top:0; left:0; width:100vw; height:100vh;
+          background:rgba(0,0,0,0.72); border:5px dashed #4CAF50; box-sizing:border-box;
+          z-index:9999; color:#fff; font-size:22px; justify-content:center; align-items:center;
+          pointer-events:none;
+        }
+    </style>
+</head>
+<body>
+
+<!-- ============ 1. Подключение к сигнальному серверу ============ -->
+<div id="server-screen" class="screen active">
+    <div class="box">
+        <h2>WebRDP — вход на сервер</h2>
+        <input id="inp-ws-url" type="text" placeholder="ws://192.168.1.10:8081" autocomplete="off">
+        <button id="btn-connect-server">Подключиться к серверу</button>
+        <div id="server-error" class="error"></div>
+    </div>
+</div>
+
+<!-- ============ 2. Список устройств ============ -->
+<div id="device-screen" class="screen">
+    <div class="box" style="max-width: 520px;">
+        <h2>Доступные устройства</h2>
+
+        <input id="inp-device-pass" type="password"
+               placeholder="Пароль устройства (введите до подключения)" autocomplete="off">
+
+        <div id="device-list"></div>
+
+        <div class="row" style="justify-content: space-between; margin-top: 8px;">
+            <button id="btn-refresh" class="secondary">Обновить</button>
+            <button id="btn-server-logout" class="danger">Выйти</button>
+        </div>
+
+        <div id="device-status" class="status"></div>
+        <div id="device-error" class="error"></div>
+    </div>
+</div>
+
+<!-- ============ 3. Экран трансляции ============ -->
+<div id="wrap" class="screen" tabindex="0">
+    <video id="video" autoplay playsinline muted></video>
+    <div id="status">Подключение…</div>
+    <button id="btn-disconnect" class="danger overlay-btn">Отключиться</button>
+    <div id="log"></div>
+</div>
+
+<div id="drop-zone">Отпустите файл, чтобы передать его на устройство</div>
+
+<script src="viewer.js"></script>
+</body>
+</html>
